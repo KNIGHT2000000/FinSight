@@ -20,7 +20,7 @@ public class AlertResponse {
     private String severity;
     private String description;
     private BigDecimal price;
-    private Long quantity;
+    private BigDecimal quantity;
     private Instant eventTime;
     private Instant createdAt;
     private boolean acknowledged;
@@ -74,8 +74,8 @@ public class AlertResponse {
     public BigDecimal getPrice()           { return price; }
     public void setPrice(BigDecimal v)     { this.price = v; }
 
-    public Long getQuantity()              { return quantity; }
-    public void setQuantity(Long v)        { this.quantity = v; }
+    public BigDecimal getQuantity()        { return quantity; }
+    public void setQuantity(BigDecimal v)  { this.quantity = v; }
 
     public Instant getEventTime()          { return eventTime; }
     public void setEventTime(Instant v)    { this.eventTime = v; }

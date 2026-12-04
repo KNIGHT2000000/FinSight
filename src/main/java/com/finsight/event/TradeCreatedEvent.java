@@ -22,7 +22,7 @@ public class TradeCreatedEvent {
     private Long tradeId;
     private String symbol;
     private TradeSide side;
-    private Long quantity;
+    private BigDecimal quantity;
     private BigDecimal price;
     private String traderId;
     private Instant timestamp;
@@ -30,7 +30,12 @@ public class TradeCreatedEvent {
     public TradeCreatedEvent() {
     }
 
-    public TradeCreatedEvent(Long tradeId, String symbol, TradeSide side, Long quantity, 
+    public TradeCreatedEvent(Long tradeId, String symbol, TradeSide side, Long quantity,
+                             BigDecimal price, String traderId, Instant timestamp) {
+        this(tradeId, symbol, side, quantity != null ? BigDecimal.valueOf(quantity) : null, price, traderId, timestamp);
+    }
+
+    public TradeCreatedEvent(Long tradeId, String symbol, TradeSide side, BigDecimal quantity,
                              BigDecimal price, String traderId, Instant timestamp) {
         this.tradeId = tradeId;
         this.symbol = symbol;
@@ -77,11 +82,11 @@ public class TradeCreatedEvent {
         this.side = side;
     }
 
-    public Long getQuantity() {
+    public BigDecimal getQuantity() {
         return quantity;
     }
 
-    public void setQuantity(Long quantity) {
+    public void setQuantity(BigDecimal quantity) {
         this.quantity = quantity;
     }
 

@@ -103,6 +103,14 @@ Built to the standard of a senior engineer portfolio project — defensible arch
 - `AlertWebSocketHandler` — real-time alert broadcast to connected compliance clients
 - Error-isolated dispatch: DB failure never blocks WebSocket alert delivery
 
+### Phase 4 — Champion–Challenger Shadow Sandbox, Hardened RAG & Real-Market Engine (complete)
+- Versioned declarative rule specs (`surveillance_rule_specs`, V3 + V4 Flyway migrations) with `BigDecimal` (`NUMERIC(18,8)`) fractional quantity support for crypto/FX/odd-lots
+- Live Shadow-Mode evaluation (`ShadowEvaluationService`) running Challenger rules (`ADAPTIVE_VOLUME_ANOMALY` with 30-min intraday seasonality, `SUSTAINED_ORDER_BURST` with micro-sweep coalescing & cooldown, `WASH_TRADE_CANDIDATE`, and streaming `COLLUSION_PAIR_CANDIDATE`) on `trades.created` with deterministic `alertId` deduplication and zero live alert leakage
+- Deterministic QA Replay & ATL/BTL Sensitivity Sweep Engine (`POST /api/v1/sandbox/replay`) outputting Precision, Recall, F1, False-Positive Reduction, and noise-gated promotion verdicts
+- Hardened On-Prem RAG (`TypologyLoader` section-aware chunking, `InMemoryVectorStore` hybrid dense+lexical retrieval with relevance threshold, verbatim regulatory citation verification, and `06_market_microstructure_regimes.md`) + stateless `DraftRuleCompiler` (`POST /api/v1/sandbox/compile-draft`)
+- Hardened Batch Graph Collusion (`spark/trade_analysis.py`): overlapping 60m/30m-stride windows, Newman `1/(k-1)` inverse-clique normalization, hairball window cap, and Louvain-community flagging
+- Real-market benchmark & failure-point suites (`RealMarketBenchmarkTest`, `RagMarketFailureTest`, `scripts/test_graph_collusion_failures.py`) verified against 6,000 Binance ticks and 7,392 Yahoo Finance 1m equity bars
+
 ### Section B — Spark / Databricks Batch Analytics (complete)
 See **[Databricks Setup Guide](spark/DATABRICKS_SETUP.md)** and **[Notebook](spark/trade_analysis.py)**.
 
@@ -267,6 +275,12 @@ Flyway migrations run automatically on startup. Application is available at `htt
 | `PATCH` | `/api/v1/trades/{id}/status` | Update trade status |
 | `DELETE` | `/api/v1/trades/{id}` | Delete trade |
 | `POST` | `/api/v1/assistant/query` | Query the typology assistant |
+| `GET` | `/api/v1/sandbox/rules` | List versioned Champion/Challenger/Draft rules |
+| `POST` | `/api/v1/sandbox/rules` | Register a Draft/Challenger rule spec |
+| `POST` | `/api/v1/sandbox/rules/{id}/promote` | Human sign-off promotion to Champion |
+| `POST` | `/api/v1/sandbox/compile-draft` | Compile assistant text proposal into Draft spec |
+| `POST` | `/api/v1/sandbox/replay` | Run deterministic Champion vs. Challenger replay & ATL/BTL sweep |
+| `GET` | `/api/v1/sandbox/shadow/diff` | Inspect live Shadow-Mode Challenger divergence |
 | `WS` | `/ws/alerts` | Subscribe to real-time compliance alerts |
 
 ---
@@ -274,19 +288,25 @@ Flyway migrations run automatically on startup. Application is available at `htt
 ## Test Coverage
 
 ```
-Unit Tests (no Docker):
+Unit, Shadow Kafka & Real-Market Benchmark Tests (no Docker):
   AssistantGovernanceTest   — 3 tests  (governance: no repo deps)
   AssistantServiceTest      — 9 tests  (cosine similarity, retrieval correctness)
+  RagMarketFailureTest      — 5 tests  (section chunking, hybrid minScore, empty-index guard, verbatim citations)
   SurveillanceConsumerTest  — 6 tests  (rule engine, error isolation)
   TradeServiceImplTest      — 11 tests (CRUD, idempotency, concurrency)
   IdempotencyServiceTest    — 8 tests  (Redis gate)
   TradeControllerTest       — 11 tests (HTTP layer)
+  SandboxRuleEngineTest     — 7 tests  (adaptive z-score, cooldown velocity, wash trade, collusion pair, BigDecimal, replay proof)
+  SandboxControllerTest     — 3 tests  (sandbox REST API & promotion guardrails)
+  SandboxShadowKafkaTest    — 1 test   (EmbeddedKafka live Champion + Shadow Challenger isolation)
+  RealMarketBenchmarkTest   — 1 suite  (6,000 Binance BigDecimal ticks + 7,392 Yahoo 1m bars + faulty stream + 100k stress)
 
 Integration Tests (Testcontainers — real Postgres + Redis):
-  TradeIntegrationTest          — full CRUD lifecycle
+  TradeIntegrationTest               — full CRUD lifecycle
   PostgresPersistenceIntegrationTest — Flyway migrations, V2 alert table, indices
+  AlertPersistenceIntegrationTest    — Postgres V2 alert persistence & acknowledgement
 
-Total: 48+ tests, 0 failures
+Total: 65 hermetic/benchmark tests verified, 0 failures
 ```
 
 Run all unit tests:

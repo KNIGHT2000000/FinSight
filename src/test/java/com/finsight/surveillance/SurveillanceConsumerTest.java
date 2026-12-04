@@ -58,7 +58,7 @@ class SurveillanceConsumerTest {
         assertEquals("HIGH", alert.getSeverity());
         assertEquals("TRADER_WHALE", alert.getTraderId());
         assertEquals(101L, alert.getTradeId());
-        assertEquals(10000L, alert.getQuantity());
+        assertEquals(0, BigDecimal.valueOf(10000L).compareTo(alert.getQuantity()));
         assertTrue(alert.getDescription().contains("exceeds block threshold"));
 
         // Verify persistence and broadcast were triggered

@@ -22,7 +22,7 @@ public class CreateTradeRequest {
 
     @NotNull(message = "Quantity is required")
     @Positive(message = "Quantity must be greater than zero")
-    private Long quantity;
+    private BigDecimal quantity;
 
     @NotNull(message = "Price is required")
     @Positive(message = "Price must be greater than zero")
@@ -40,6 +40,10 @@ public class CreateTradeRequest {
     }
 
     public CreateTradeRequest(String symbol, TradeSide side, Long quantity, BigDecimal price, String traderId, Instant timestamp, TradeStatus status) {
+        this(symbol, side, quantity != null ? BigDecimal.valueOf(quantity) : null, price, traderId, timestamp, status);
+    }
+
+    public CreateTradeRequest(String symbol, TradeSide side, BigDecimal quantity, BigDecimal price, String traderId, Instant timestamp, TradeStatus status) {
         this.symbol = symbol;
         this.side = side;
         this.quantity = quantity;
@@ -65,11 +69,11 @@ public class CreateTradeRequest {
         this.side = side;
     }
 
-    public Long getQuantity() {
+    public BigDecimal getQuantity() {
         return quantity;
     }
 
-    public void setQuantity(Long quantity) {
+    public void setQuantity(BigDecimal quantity) {
         this.quantity = quantity;
     }
 

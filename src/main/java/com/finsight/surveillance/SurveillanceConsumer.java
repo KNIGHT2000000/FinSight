@@ -1,58 +1,66 @@
 package com.finsight.surveillance;
 
 import com.finsight.event.TradeCreatedEvent;
+import com.finsight.sandbox.RuleRegistryService;
+import com.finsight.sandbox.ShadowEvaluationService;
+import com.finsight.surveillance.engine.RuleEnginePipeline;
+import com.finsight.surveillance.engine.RuleSpec;
+import com.finsight.surveillance.engine.SurveillanceState;
 import com.finsight.websocket.AlertWebSocketHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.Collectors;
 
 /**
  * Real-time trade surveillance consumer listening to 'trades.created' Kafka topic.
- * Evaluates streaming trade events against lightweight market abuse detection heuristics.
- *
- * Phase 3 additions:
- * - Every generated alert is persisted to PostgreSQL via AlertPersistenceService.
- * - Every generated alert is broadcast in real-time to connected compliance clients
- *   via AlertWebSocketHandler (/ws/alerts endpoint).
- *
- * --- SURVEILLANCE RULES IMPLEMENTED ---
- * 1. LARGE_VOLUME_SPIKE: Detects outsized order executions (quantity >= 5,000 shares)
- *    that may indicate block order front-running or localized liquidity shocks.
- * 2. RAPID_ORDER_BURST: Detects rapid-fire trade velocity (>= 5 executions within 60 seconds
- *    by the same trader) as an early heuristic for high-frequency layering or quote spoofing.
+ * Evaluates streaming trade events against active Champion rule specs and runs
+ * Shadow-Mode Challenger evaluation in parallel without affecting live alerts.
  */
 @Component
 public class SurveillanceConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(SurveillanceConsumer.class);
 
-    public static final long     VOLUME_THRESHOLD           = 5000L;
+    public static final long     VOLUME_THRESHOLD               = 5000L;
     public static final int      VELOCITY_TRADE_COUNT_THRESHOLD = 5;
-    public static final Duration VELOCITY_WINDOW            = Duration.ofSeconds(60);
+    public static final Duration VELOCITY_WINDOW                = Duration.ofSeconds(60);
+    private static final int     MAX_ALERT_BUFFER_SIZE          = 10_000;
 
-    // Thread-safe in-memory alert buffer for compliance inspection & test assertion
+    // Bounded thread-safe in-memory alert buffer for compliance inspection & test assertion
     private final ConcurrentLinkedQueue<SurveillanceAlert> alertBuffer = new ConcurrentLinkedQueue<>();
 
-    // In-memory sliding time window tracker per trader
-    private final Map<String, ConcurrentLinkedDeque<Instant>> traderActivityWindows = new ConcurrentHashMap<>();
+    // Isolated Champion evaluation state
+    private final SurveillanceState championState = new SurveillanceState();
 
     private final AlertPersistenceService alertPersistenceService;
     private final AlertWebSocketHandler   alertWebSocketHandler;
+    private final RuleEnginePipeline      ruleEnginePipeline;
+    private final RuleRegistryService     ruleRegistryService;
+    private final ShadowEvaluationService shadowEvaluationService;
 
     public SurveillanceConsumer(AlertPersistenceService alertPersistenceService,
                                 AlertWebSocketHandler alertWebSocketHandler) {
+        this(alertPersistenceService, alertWebSocketHandler, new RuleEnginePipeline(), null, null);
+    }
+
+    @Autowired
+    public SurveillanceConsumer(AlertPersistenceService alertPersistenceService,
+                                AlertWebSocketHandler alertWebSocketHandler,
+                                RuleEnginePipeline ruleEnginePipeline,
+                                RuleRegistryService ruleRegistryService,
+                                ShadowEvaluationService shadowEvaluationService) {
         this.alertPersistenceService = alertPersistenceService;
         this.alertWebSocketHandler   = alertWebSocketHandler;
+        this.ruleEnginePipeline      = ruleEnginePipeline != null ? ruleEnginePipeline : new RuleEnginePipeline();
+        this.ruleRegistryService     = ruleRegistryService;
+        this.shadowEvaluationService = shadowEvaluationService;
     }
 
     @KafkaListener(topics = "trades.created", groupId = "finsight-surveillance-group",
@@ -66,72 +74,43 @@ public class SurveillanceConsumer {
         log.info("Surveillance engine processing TradeCreatedEvent: tradeId={}, symbol={}, quantity={}, price={}, traderId={}",
                 event.getTradeId(), event.getSymbol(), event.getQuantity(), event.getPrice(), event.getTraderId());
 
-        // 1. Rule Evaluation: Large Volume Spike
-        evaluateVolumeThreshold(event);
-
-        // 2. Rule Evaluation: High Velocity Burst (In-memory Sliding Window)
-        evaluateVelocityBurst(event);
-    }
-
-    // ── Rule: Large Volume Spike ─────────────────────────────────────────────
-
-    private void evaluateVolumeThreshold(TradeCreatedEvent event) {
-        if (event.getQuantity() != null && event.getQuantity() >= VOLUME_THRESHOLD) {
-            String desc = String.format("Trade quantity %d exceeds block threshold of %d shares",
-                    event.getQuantity(), VOLUME_THRESHOLD);
-
-            SurveillanceAlert alert = new SurveillanceAlert(
-                    event.getTradeId(), event.getTraderId(), event.getSymbol(),
-                    "LARGE_VOLUME_SPIKE", "HIGH", desc,
-                    event.getPrice(), event.getQuantity(), event.getTimestamp()
-            );
-
-            dispatchAlert(alert);
-        }
-    }
-
-    // ── Rule: Rapid Order Burst (sliding window) ─────────────────────────────
-
-    private void evaluateVelocityBurst(TradeCreatedEvent event) {
-        if (event.getTraderId() == null || event.getTraderId().isBlank()) return;
-
-        Instant now = event.getTimestamp() != null ? event.getTimestamp() : Instant.now();
-        ConcurrentLinkedDeque<Instant> timestamps = traderActivityWindows.computeIfAbsent(
-                event.getTraderId(), k -> new ConcurrentLinkedDeque<>()
+        List<RuleSpec> championSpecs = resolveChampionSpecs();
+        List<SurveillanceAlert> championAlerts = ruleEnginePipeline.evaluateAll(
+                event, championSpecs, championState, true
         );
 
-        timestamps.addLast(now);
-
-        // Evict expired timestamps outside sliding window
-        Instant windowCutoff = now.minus(VELOCITY_WINDOW);
-        while (!timestamps.isEmpty() && timestamps.peekFirst().isBefore(windowCutoff)) {
-            timestamps.pollFirst();
-        }
-
-        if (timestamps.size() >= VELOCITY_TRADE_COUNT_THRESHOLD) {
-            String desc = String.format("Trader %s executed %d trades within %d seconds window (Threshold: %d)",
-                    event.getTraderId(), timestamps.size(), VELOCITY_WINDOW.toSeconds(), VELOCITY_TRADE_COUNT_THRESHOLD);
-
-            SurveillanceAlert alert = new SurveillanceAlert(
-                    event.getTradeId(), event.getTraderId(), event.getSymbol(),
-                    "RAPID_ORDER_BURST", "CRITICAL", desc,
-                    event.getPrice(), event.getQuantity(), now
-            );
-
+        for (SurveillanceAlert alert : championAlerts) {
             dispatchAlert(alert);
         }
+
+        // Shadow-Mode Challenger evaluation (isolated — never impacts live alerts or WebSockets)
+        if (shadowEvaluationService != null) {
+            try {
+                shadowEvaluationService.evaluateShadow(event, !championAlerts.isEmpty());
+            } catch (Exception e) {
+                log.error("Shadow-mode evaluation error for tradeId={}: {}", event.getTradeId(), e.getMessage());
+            }
+        }
+    }
+
+    private List<RuleSpec> resolveChampionSpecs() {
+        if (ruleRegistryService != null) {
+            try {
+                return ruleRegistryService.getActiveChampionSpecs();
+            } catch (Exception e) {
+                log.warn("Falling back to default Champion specs: {}", e.getMessage());
+            }
+        }
+        return RuleEnginePipeline.defaultChampionSpecs();
     }
 
     // ── Alert dispatch: buffer → persist → broadcast ─────────────────────────
 
-    /**
-     * Central dispatch pipeline for every generated alert:
-     * 1. Add to in-memory buffer (for test assertions and in-process queries)
-     * 2. Persist to PostgreSQL via AlertPersistenceService (idempotent)
-     * 3. Broadcast via WebSocket to connected compliance clients
-     */
     private void dispatchAlert(SurveillanceAlert alert) {
         alertBuffer.add(alert);
+        while (alertBuffer.size() > MAX_ALERT_BUFFER_SIZE) {
+            alertBuffer.poll();
+        }
         log.warn("[SURVEILLANCE ALERT] Rule: {} | Severity: {} | Trader: {} | Symbol: {} | TradeID: {} | {}",
                 alert.getRuleName(), alert.getSeverity(), alert.getTraderId(),
                 alert.getSymbol(), alert.getTradeId(), alert.getDescription());
@@ -173,6 +152,6 @@ public class SurveillanceConsumer {
 
     public void clearAlerts() {
         alertBuffer.clear();
-        traderActivityWindows.clear();
+        championState.clear();
     }
 }

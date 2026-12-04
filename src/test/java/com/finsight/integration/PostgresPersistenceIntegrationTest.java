@@ -164,7 +164,7 @@ class PostgresPersistenceIntegrationTest {
         Trade trade = new Trade();
         trade.setSymbol("MSFT");
         trade.setSide(TradeSide.BUY);
-        trade.setQuantity(250L);
+        trade.setQuantity(BigDecimal.valueOf(250L));
         trade.setPrice(new BigDecimal("415.5000"));
         trade.setTraderId("TRADER_NYC");
         trade.setTimestamp(Instant.now());
@@ -181,7 +181,7 @@ class PostgresPersistenceIntegrationTest {
         Thread.sleep(50); // Ensure timestamp delta
 
         saved.setStatus(TradeStatus.EXECUTED);
-        saved.setQuantity(300L);
+        saved.setQuantity(BigDecimal.valueOf(300L));
         Trade updated = tradeRepository.saveAndFlush(saved);
 
         assertEquals(originalCreatedAt, updated.getCreatedAt(), "createdAt must be immutable");

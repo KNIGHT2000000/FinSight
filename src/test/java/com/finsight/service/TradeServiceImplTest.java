@@ -71,7 +71,7 @@ class TradeServiceImplTest {
         assertEquals(1L, response.getId());
         assertEquals("AAPL", response.getSymbol());
         assertEquals(TradeSide.BUY, response.getSide());
-        assertEquals(100L, response.getQuantity());
+        assertEquals(0, BigDecimal.valueOf(100L).compareTo(response.getQuantity()));
         assertEquals(new BigDecimal("180.50"), response.getPrice());
         assertEquals("TRADER_001", response.getTraderId());
         assertEquals(TradeStatus.EXECUTED, response.getStatus());
@@ -122,7 +122,7 @@ class TradeServiceImplTest {
         UpdateTradeRequest updateRequest = new UpdateTradeRequest("AAPL", TradeSide.BUY, 150L, new BigDecimal("185.00"), "TRADER_001", Instant.now(), TradeStatus.EXECUTED);
         TradeResponse updated = tradeService.updateTrade(1L, updateRequest);
 
-        assertEquals(150L, updated.getQuantity());
+        assertEquals(0, BigDecimal.valueOf(150L).compareTo(updated.getQuantity()));
         assertEquals(new BigDecimal("185.00"), updated.getPrice());
         assertEquals(TradeStatus.EXECUTED, updated.getStatus());
         verify(tradeRepository, times(1)).save(sampleTrade);

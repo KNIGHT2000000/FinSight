@@ -88,7 +88,7 @@ class AlertPersistenceIntegrationTest {
         assertEquals("HIGH", saved.getSeverity());
         assertEquals("TRADER_ALPHA", saved.getTraderId());
         assertEquals("AAPL", saved.getSymbol());
-        assertEquals(10000L, saved.getQuantity());
+        assertEquals(0, BigDecimal.valueOf(10000L).compareTo(saved.getQuantity()));
         assertFalse(saved.isAcknowledged());
         assertNull(saved.getAcknowledgedAt());
     }

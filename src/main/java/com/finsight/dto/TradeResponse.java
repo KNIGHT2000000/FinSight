@@ -16,7 +16,7 @@ public class TradeResponse {
     private Long id;
     private String symbol;
     private TradeSide side;
-    private Long quantity;
+    private BigDecimal quantity;
     private BigDecimal price;
     private String traderId;
     private Instant timestamp;
@@ -27,12 +27,22 @@ public class TradeResponse {
     public TradeResponse() {
     }
 
-    public TradeResponse(Long id, String symbol, TradeSide side, Long quantity, BigDecimal price, 
+    public TradeResponse(Long id, String symbol, TradeSide side, Long quantity, BigDecimal price,
+                         String traderId, Instant timestamp, TradeStatus status) {
+        this(id, symbol, side, quantity != null ? BigDecimal.valueOf(quantity) : null, price, traderId, timestamp, status, null, null);
+    }
+
+    public TradeResponse(Long id, String symbol, TradeSide side, BigDecimal quantity, BigDecimal price,
                          String traderId, Instant timestamp, TradeStatus status) {
         this(id, symbol, side, quantity, price, traderId, timestamp, status, null, null);
     }
 
-    public TradeResponse(Long id, String symbol, TradeSide side, Long quantity, BigDecimal price, 
+    public TradeResponse(Long id, String symbol, TradeSide side, Long quantity, BigDecimal price,
+                         String traderId, Instant timestamp, TradeStatus status, Instant createdAt, Instant updatedAt) {
+        this(id, symbol, side, quantity != null ? BigDecimal.valueOf(quantity) : null, price, traderId, timestamp, status, createdAt, updatedAt);
+    }
+
+    public TradeResponse(Long id, String symbol, TradeSide side, BigDecimal quantity, BigDecimal price,
                          String traderId, Instant timestamp, TradeStatus status, Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.symbol = symbol;
@@ -86,11 +96,11 @@ public class TradeResponse {
         this.side = side;
     }
 
-    public Long getQuantity() {
+    public BigDecimal getQuantity() {
         return quantity;
     }
 
-    public void setQuantity(Long quantity) {
+    public void setQuantity(BigDecimal quantity) {
         this.quantity = quantity;
     }
 

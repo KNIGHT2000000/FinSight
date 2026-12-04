@@ -35,8 +35,8 @@ public class Trade {
     @Column(name = "side", nullable = false, length = 10)
     private TradeSide side;
 
-    @Column(name = "quantity", nullable = false)
-    private Long quantity;
+    @Column(name = "quantity", precision = 18, scale = 8, nullable = false)
+    private BigDecimal quantity;
 
     @Column(name = "price", precision = 18, scale = 4, nullable = false)
     private BigDecimal price;
@@ -60,19 +60,22 @@ public class Trade {
     public Trade() {
     }
 
-    public Trade(Long id, String symbol, TradeSide side, Long quantity, BigDecimal price, 
+    public Trade(Long id, String symbol, TradeSide side, Long quantity, BigDecimal price,
                  String traderId, Instant timestamp, TradeStatus status) {
-        this.id = id;
-        this.symbol = symbol;
-        this.side = side;
-        this.quantity = quantity;
-        this.price = price;
-        this.traderId = traderId;
-        this.timestamp = timestamp;
-        this.status = status;
+        this(id, symbol, side, quantity != null ? BigDecimal.valueOf(quantity) : null, price, traderId, timestamp, status, null, null);
     }
 
-    public Trade(Long id, String symbol, TradeSide side, Long quantity, BigDecimal price, 
+    public Trade(Long id, String symbol, TradeSide side, BigDecimal quantity, BigDecimal price,
+                 String traderId, Instant timestamp, TradeStatus status) {
+        this(id, symbol, side, quantity, price, traderId, timestamp, status, null, null);
+    }
+
+    public Trade(Long id, String symbol, TradeSide side, Long quantity, BigDecimal price,
+                 String traderId, Instant timestamp, TradeStatus status, Instant createdAt, Instant updatedAt) {
+        this(id, symbol, side, quantity != null ? BigDecimal.valueOf(quantity) : null, price, traderId, timestamp, status, createdAt, updatedAt);
+    }
+
+    public Trade(Long id, String symbol, TradeSide side, BigDecimal quantity, BigDecimal price,
                  String traderId, Instant timestamp, TradeStatus status, Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.symbol = symbol;
@@ -129,11 +132,11 @@ public class Trade {
         this.side = side;
     }
 
-    public Long getQuantity() {
+    public BigDecimal getQuantity() {
         return quantity;
     }
 
-    public void setQuantity(Long quantity) {
+    public void setQuantity(BigDecimal quantity) {
         this.quantity = quantity;
     }
 

@@ -55,8 +55,8 @@ public class SurveillanceAlertEntity {
     @Column(name = "price", precision = 18, scale = 4)
     private BigDecimal price;
 
-    @Column(name = "quantity")
-    private Long quantity;
+    @Column(name = "quantity", precision = 18, scale = 8)
+    private BigDecimal quantity;
 
     @Column(name = "event_time", nullable = false)
     private Instant eventTime;
@@ -127,8 +127,8 @@ public class SurveillanceAlertEntity {
     public BigDecimal getPrice()           { return price; }
     public void setPrice(BigDecimal price) { this.price = price; }
 
-    public Long getQuantity()              { return quantity; }
-    public void setQuantity(Long qty)      { this.quantity = qty; }
+    public BigDecimal getQuantity()        { return quantity; }
+    public void setQuantity(BigDecimal qty){ this.quantity = qty; }
 
     public Instant getEventTime()              { return eventTime; }
     public void setEventTime(Instant t)        { this.eventTime = t; }

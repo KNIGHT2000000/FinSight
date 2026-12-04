@@ -150,7 +150,7 @@ class TradeKafkaIntegrationTest {
         assertEquals("HIGH", matchingAlert.getSeverity());
         assertEquals("TRADER_INSTITUTIONAL_01", matchingAlert.getTraderId());
         assertEquals("AAPL", matchingAlert.getSymbol());
-        assertEquals(12000L, matchingAlert.getQuantity());
+        assertEquals(0, BigDecimal.valueOf(12000L).compareTo(matchingAlert.getQuantity()));
         assertEquals(tradeId, matchingAlert.getTradeId());
 
         // 4. VERIFY ALERT PERSISTENCE WAS TRIGGERED

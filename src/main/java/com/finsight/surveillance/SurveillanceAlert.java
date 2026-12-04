@@ -19,14 +19,20 @@ public class SurveillanceAlert {
     private String severity;
     private String description;
     private BigDecimal price;
-    private Long quantity;
+    private BigDecimal quantity;
     private Instant timestamp;
 
     public SurveillanceAlert() {
     }
 
-    public SurveillanceAlert(Long tradeId, String traderId, String symbol, String ruleName, 
+    public SurveillanceAlert(Long tradeId, String traderId, String symbol, String ruleName,
                              String severity, String description, BigDecimal price, Long quantity, Instant timestamp) {
+        this(tradeId, traderId, symbol, ruleName, severity, description, price,
+                quantity != null ? BigDecimal.valueOf(quantity) : null, timestamp);
+    }
+
+    public SurveillanceAlert(Long tradeId, String traderId, String symbol, String ruleName,
+                             String severity, String description, BigDecimal price, BigDecimal quantity, Instant timestamp) {
         this.alertId = UUID.randomUUID().toString();
         this.tradeId = tradeId;
         this.traderId = traderId;
@@ -103,11 +109,11 @@ public class SurveillanceAlert {
         this.price = price;
     }
 
-    public Long getQuantity() {
+    public BigDecimal getQuantity() {
         return quantity;
     }
 
-    public void setQuantity(Long quantity) {
+    public void setQuantity(BigDecimal quantity) {
         this.quantity = quantity;
     }
 

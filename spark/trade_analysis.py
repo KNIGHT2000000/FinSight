@@ -22,7 +22,7 @@
 # Install NetworkX (graph analytics) and python-louvain (community detection)
 # These are not pre-installed on Databricks Community Edition clusters.
 # python-louvain import name is `community`, not `python_louvain`.
-%pip install networkx python-louvain numpy pandas scipy
+# MAGIC %pip install networkx python-louvain numpy pandas scipy
 
 # COMMAND ----------
 
@@ -44,17 +44,24 @@ OUTPUT_DIR         = "/FileStore/finsight/output"
 Z_SCORE_THRESHOLD = 1.5
 
 # ── Collusion ring detection thresholds ───────────────────────────────────────
-# Two traders form an edge if they trade the same symbol within TIME_WINDOW_MINUTES.
+# Overlapping 60-minute windows (30-minute stride) prevent boundary-straddling evasion (:59:55 vs :00:05).
 TIME_WINDOW_MINUTES = 60
+WINDOW_STRIDE_MINUTES = 30
 
-# Minimum cluster size to examine (1 = isolated nodes are ignored automatically)
+# Hairball guard: skip/prune windows with > MAX_TRADERS_PER_WINDOW distinct traders (e.g. liquid open/close)
+MAX_TRADERS_PER_WINDOW = 40
+
+# Newman inverse-clique edge pruning threshold: a 2-trader shared window adds 1.0 weight,
+# a k-trader window adds 1/(k-1). Edges below MIN_NORMALIZED_EDGE_WEIGHT are background noise.
+MIN_NORMALIZED_EDGE_WEIGHT = 1.5
+
+# Minimum cluster size to examine (2 supports pair rings; 3+ recommended for dense cliques)
 CLUSTER_SIZE_THRESHOLD = 2
 
-# Minimum average number of shared trading windows for a cluster to be suspicious
-COORDINATION_WEIGHT_THRESHOLD = 3
+# Minimum average normalized coordination weight for a Louvain community to be suspicious
+COORDINATION_WEIGHT_THRESHOLD = 1.5
 
-# Minimum graph density (0–1) for a cluster to be flagged
-# 1.0 = fully connected (every pair has a direct coordination link)
+# Minimum graph density (0–1) for a Louvain community to be flagged
 COORDINATION_DENSITY_THRESHOLD = 0.5
 
 # COMMAND ----------
@@ -70,10 +77,13 @@ from pyspark.sql.functions import (
     max as spark_max, round as spark_round, lit, when,
     date_trunc, to_timestamp
 )
-from pyspark.sql.types import StructType, StructField, LongType, StringType, DoubleType, TimestampType
+from pyspark.sql.types import StructType, StructField, LongType, StringType, DoubleType
 
-# On Databricks, `spark` is available automatically.
-# For local PySpark execution add: spark = SparkSession.builder.appName("FinSight").getOrCreate()
+# On Databricks, `spark` is injected automatically; fallback supports local PySpark execution.
+try:
+    spark  # type: ignore[name-defined]
+except NameError:
+    spark = SparkSession.builder.appName("FinSight").getOrCreate()
 
 trades_schema = StructType([
     StructField("id",         LongType(),      nullable=False),
@@ -256,14 +266,27 @@ import pandas as pd
 import numpy as np
 from itertools import combinations
 
-# Convert to Pandas for NetworkX — appropriate at this dataset scale.
-# Spark GraphX would add complexity without benefit for O(100) node graphs.
+# Hardened Graph Construction (v2):
+# 1. Overlapping 60-min windows (30-min stride) eliminate :59/:00 boundary evasion.
+# 2. Newman inverse-clique weighting 1/(k-1) + MAX_TRADERS_PER_WINDOW guard suppress
+#    liquid-symbol hairballs (e.g., 100 honest traders on AAPL).
+# 3. Weak background edges (< MIN_NORMALIZED_EDGE_WEIGHT) are pruned before clustering.
+# 4. Flagging evaluates Louvain sub-communities (NOT raw connected_components) so a single
+#    accidental bridge edge never hides an embedded collusion clique.
 trades_pd = trades_df.toPandas()
 trades_pd["timestamp"] = pd.to_datetime(trades_pd["timestamp"], utc=True)
-trades_pd["time_bucket"] = trades_pd["timestamp"].dt.floor(f"{TIME_WINDOW_MINUTES}min")
 
-print(f"Building coordination graph from {len(trades_pd)} trades...")
-print(f"Time window: {TIME_WINDOW_MINUTES} minutes")
+bucket_0 = trades_pd["timestamp"].dt.floor(f"{TIME_WINDOW_MINUTES}min")
+bucket_1 = (trades_pd["timestamp"] + pd.Timedelta(minutes=WINDOW_STRIDE_MINUTES)).dt.floor(f"{TIME_WINDOW_MINUTES}min")
+
+windowed_frames = [
+    trades_pd.assign(window_id=bucket_0.astype(str) + "_p0"),
+    trades_pd.assign(window_id=bucket_1.astype(str) + "_p1"),
+]
+windowed_df = pd.concat(windowed_frames, ignore_index=True)
+
+print(f"Building hardened coordination graph from {len(trades_pd)} trades...")
+print(f"Sliding window: {TIME_WINDOW_MINUTES}m (stride {WINDOW_STRIDE_MINUTES}m) | Max window traders: {MAX_TRADERS_PER_WINDOW}")
 print(f"Traders: {sorted(trades_pd['trader_id'].unique())}")
 print(f"Symbols: {sorted(trades_pd['symbol'].unique())}")
 
@@ -274,33 +297,47 @@ print(f"Symbols: {sorted(trades_pd['symbol'].unique())}")
 
 # COMMAND ----------
 
-# For each (symbol, time_bucket), find all trader pairs who both appear.
-# Each co-occurrence increments the edge weight between that pair.
-edge_weights: dict[tuple, int] = {}
+pair_norm_weights: dict[tuple, float] = {}
+pair_raw_counts: dict[tuple, int] = {}
+seen_pair_per_slot: set[tuple] = set()
 
-for (symbol, bucket), group in trades_pd.groupby(["symbol", "time_bucket"]):
-    traders_in_window = group["trader_id"].unique().tolist()
-    if len(traders_in_window) >= 2:
-        for trader_a, trader_b in combinations(sorted(traders_in_window), 2):
-            edge = (trader_a, trader_b)
-            edge_weights[edge] = edge_weights.get(edge, 0) + 1
+for (symbol, window_id), group in windowed_df.groupby(["symbol", "window_id"]):
+    traders_in_window = sorted(group["trader_id"].unique().tolist())
+    k = len(traders_in_window)
+    if k < 2 or k > MAX_TRADERS_PER_WINDOW:
+        continue
+    # Newman inverse-clique contribution: 2-trader match = 1.0, k-trader liquid hour = 1/(k-1)
+    # Halved across 2 overlapping strides so one isolated trade pair totals 1.0 across both strides.
+    contrib = 0.5 / (k - 1)
+    for trader_a, trader_b in combinations(traders_in_window, 2):
+        edge = (trader_a, trader_b)
+        pair_norm_weights[edge] = pair_norm_weights.get(edge, 0.0) + contrib
+        slot_key = (symbol, window_id.split("_")[0], trader_a, trader_b)
+        if slot_key not in seen_pair_per_slot:
+            seen_pair_per_slot.add(slot_key)
+            pair_raw_counts[edge] = pair_raw_counts.get(edge, 0) + 1
 
-print("=== Coordination Edges (same symbol, same time window) ===")
+# Prune weak background co-occurrence edges before community detection
+edge_weights = {
+    edge: w for edge, w in pair_norm_weights.items() if w >= MIN_NORMALIZED_EDGE_WEIGHT
+}
+
+print("=== Hardened Coordination Edges (after Newman normalization & noise pruning) ===")
 if edge_weights:
     for (t1, t2), w in sorted(edge_weights.items(), key=lambda x: -x[1]):
-        print(f"  {t1} <--> {t2} : {w} shared trading window(s)")
+        print(f"  {t1} <--> {t2} : norm_weight={w:.2f} (raw_windows={pair_raw_counts.get((t1, t2), 0)})")
 else:
-    print("  No coordination edges detected.")
+    print("  No coordination edges exceeded MIN_NORMALIZED_EDGE_WEIGHT.")
 
-# Build the NetworkX graph
+# Build the pruned NetworkX graph
 G = nx.Graph()
 all_traders = trades_pd["trader_id"].unique()
 G.add_nodes_from(all_traders)
 
 for (trader_a, trader_b), weight in edge_weights.items():
-    G.add_edge(trader_a, trader_b, weight=weight)
+    G.add_edge(trader_a, trader_b, weight=weight, raw_count=pair_raw_counts.get((trader_a, trader_b), 0))
 
-print(f"\nGraph: {G.number_of_nodes()} traders (nodes), {G.number_of_edges()} coordination edges")
+print(f"\nGraph: {G.number_of_nodes()} traders (nodes), {G.number_of_edges()} pruned coordination edges")
 
 # COMMAND ----------
 
@@ -319,19 +356,16 @@ for i, component in enumerate(sorted(components, key=len, reverse=True), 1):
     edges_in_comp = [(u, v, G[u][v]["weight"]) for u, v in subgraph.edges()]
     avg_weight = np.mean([w for _, _, w in edges_in_comp]) if edges_in_comp else 0.0
 
-    print(f"Cluster {i}: {sorted(component)}")
+    print(f"Component {i}: {sorted(component)}")
     print(f"  Size:                  {n_nodes} traders")
-    print(f"  Graph density:         {density:.3f}  (1.0 = fully connected)")
-    print(f"  Avg coordination count:{avg_weight:.1f}  (shared windows per pair)")
+    print(f"  Graph density:         {density:.3f}")
+    print(f"  Avg normalized weight: {avg_weight:.2f}")
     print()
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ### Louvain Community Detection
-# MAGIC
-# MAGIC Louvain identifies tightly-knit sub-communities within larger connected components.
-# MAGIC Useful when a component has 5+ members and you need to find the densest core.
 
 # COMMAND ----------
 
@@ -339,7 +373,6 @@ try:
     import community as community_louvain
 
     if G.number_of_edges() > 0:
-        # random_state=42 for reproducibility
         partition = community_louvain.best_partition(G, weight="weight", random_state=42)
         community_groups: dict[int, list] = {}
         for trader, comm_id in partition.items():
@@ -349,35 +382,41 @@ try:
 
         print("=== Louvain Community Detection ===")
         for comm_id, members in sorted(community_groups.items()):
-            print(f"  Louvain Community {comm_id}: {sorted(members)}")
-        print(f"\n  Modularity: {modularity:.4f}  (higher = more distinct communities)")
+            if len(members) > 1:
+                print(f"  Louvain Community {comm_id}: {sorted(members)}")
+        print(f"\n  Modularity: {modularity:.4f}")
     else:
-        print("No edges — Louvain community detection skipped (no coordination detected).")
-        partition = {}
+        print("No edges — Louvain community detection skipped.")
+        community_groups = {i: [t] for i, t in enumerate(all_traders)}
 
 except ImportError:
-    print("python-louvain not installed. Run: %pip install python-louvain")
-    partition = {}
+    print("python-louvain not installed; falling back to NetworkX Louvain.")
+    if G.number_of_edges() > 0:
+        comms = nx.community.louvain_communities(G, weight="weight", seed=42)
+        community_groups = {i: list(c) for i, c in enumerate(comms)}
+    else:
+        community_groups = {i: [t] for i, t in enumerate(all_traders)}
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ### Flag Collusion Ring Candidates
+# MAGIC ### Flag Collusion Ring Candidates (Evaluated on Louvain Communities)
 
 # COMMAND ----------
 
 ring_candidates = []
 
-for i, component in enumerate(sorted(components, key=len, reverse=True), 1):
-    n_nodes   = len(component)
-    subgraph  = G.subgraph(component)
+# Evaluate over Louvain communities (not raw connected components) so single bridge edges
+# between honest traders and a fraud clique cannot dilute density and hide the ring.
+sorted_communities = sorted(community_groups.values(), key=len, reverse=True)
+for i, members in enumerate(sorted_communities, 1):
+    n_nodes   = len(members)
+    subgraph  = G.subgraph(members)
     density   = nx.density(subgraph)
     edges_in  = [(u, v, G[u][v]["weight"]) for u, v in subgraph.edges()]
     avg_w     = float(np.mean([w for _, _, w in edges_in])) if edges_in else 0.0
-    total_w   = int(sum(w for _, _, w in edges_in))
+    total_w   = round(float(sum(w for _, _, w in edges_in)), 2)
 
-    # Composite ring score: size × density × log(coordination_count + 1)
-    # Using log to dampen extreme weight outliers.
     is_suspicious = (
         n_nodes   >= CLUSTER_SIZE_THRESHOLD and
         density   >= COORDINATION_DENSITY_THRESHOLD and
@@ -388,9 +427,8 @@ for i, component in enumerate(sorted(components, key=len, reverse=True), 1):
         ring_score = round(n_nodes * density * np.log1p(avg_w), 3)
         flag = "POTENTIAL_COLLUSION_RING — CANDIDATE FOR REVIEW"
         note = (
-            "This cluster repeatedly traded the same symbols within the same time windows. "
-            "This is a proxy signal — NOT a definitive determination. "
-            "Requires analyst review before any action is taken."
+            "Louvain community repeatedly traded the same symbols within overlapping windows "
+            "after Newman liquidity normalization. Proxy signal — requires analyst review."
         )
     else:
         ring_score = 0.0
@@ -398,15 +436,15 @@ for i, component in enumerate(sorted(components, key=len, reverse=True), 1):
         note = "No suspicious coordination pattern exceeding configured thresholds."
 
     ring_candidates.append({
-        "cluster_id":               i,
-        "members":                  "|".join(sorted(component)),
-        "cluster_size":             n_nodes,
-        "graph_density":            round(density, 4),
-        "avg_coordination_count":   round(avg_w, 2),
+        "cluster_id":                i,
+        "members":                   "|".join(sorted(members)),
+        "cluster_size":              n_nodes,
+        "graph_density":             round(density, 4),
+        "avg_coordination_count":    round(avg_w, 2),
         "total_coordination_events": total_w,
-        "ring_score":               ring_score,
-        "flag":                     flag,
-        "analyst_note":             note,
+        "ring_score":                ring_score,
+        "flag":                      flag,
+        "analyst_note":              note,
     })
 
 ring_df = pd.DataFrame(ring_candidates)
