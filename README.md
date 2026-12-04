@@ -24,58 +24,33 @@ It addresses four core engineering problems in financial compliance systems (suc
 
 ## Architecture
 
-```
-                                FinSight — Full Platform Architecture
-                                =====================================
+```mermaid
+flowchart LR
+    subgraph INGEST["1. Trade Ingestion"]
+        CLIENT["Trading / Market Feed"] --> API["Trade REST API"]
+        API --> REDIS[("Redis\nIdempotency Gate")]
+        API --> PG_TRADES[("PostgreSQL\ntrades")]
+        API --> KAFKA(("Kafka\ntrades.created"))
+    end
 
- ┌───────────────────────────────────────────────────────────────────────────────────────────────────┐
- │  CLIENT & QA TESTING LAYER                                                                        │
- │  Trade REST Clients (/api/v1/trades)  •  Compliance WS (/ws/alerts)  •  QA Sandbox (/api/v1/sandbox)│
- └──────────────┬───────────────────────────────────────┬──────────────────────────┬─────────────────┘
-                │ HTTP                                  │ WS                       │ HTTP
-                ▼                                       ▼                          ▼
- ┌───────────────────────────────────────────────────────────────────────────────────────────────────┐
- │  SPRING BOOT APPLICATION (port 8080)                                                              │
- │                                                                                                   │
- │  ┌────────────────────┐   ┌────────────────────────┐   ┌───────────────────────────────────────┐  │
- │  │ TradeController    │   │ AlertController        │   │ SandboxController (/api/v1/sandbox)   │  │
- │  │ /api/v1/trades     │   │ /api/v1/alerts         │   │  • RuleRegistryService (V3/V4 specs)  │  │
- │  │ IdempotencyService │   │ AlertPersistenceService│   │  • DraftRuleCompiler (stateless)      │  │
- │  └─────────┬──────────┘   └───────────▲────────────┘   │  • ReplaySandboxService (ATL/BTL QA)  │  │
- │            │                          │                │  • ShadowEvaluationService (isolated) │  │
- │            ▼                          │                └───────────────────▲───────────────────┘  │
- │  ┌────────────────────┐               │                                    │                      │
- │  │ TradeEventPublisher│               │                                    │                      │
- │  └─────────┬──────────┘               │                                    │                      │
- │            │ Kafka ('trades.created') │                                    │                      │
- │            ▼                          │                                    │                      │
- │  ┌────────────────────────────────────┴────────────────────────────────────┴───────────────────┐  │
- │  │ SurveillanceConsumer (@KafkaListener) → RuleEnginePipeline                                  │  │
- │  │  • CHAMPION (live alerts + WS):  LARGE_VOLUME_SPIKE | RAPID_ORDER_BURST                     │  │
- │  │  • CHALLENGER (shadow-only DB):  ADAPTIVE_VOLUME_ANOMALY | SUSTAINED_ORDER_BURST            │  │
- │  │                                  WASH_TRADE_CANDIDATE    | COLLUSION_PAIR_CANDIDATE         │  │
- │  └─────────────────────────────────────────────────────────────────────────────────────────────┘  │
- │                                                                                                   │
- │  ┌─────────────────────────────────────────────────────────────────────────────────────────────┐  │
- │  │ AssistantController (/api/v1/assistant/query) → AssistantService (NO JpaRepository deps)    │  │
- │  │  TypologyLoader (6 docs, section breadcrumbs) → InMemoryVectorStore (Hybrid + minScore)     │  │
- │  │  OllamaClient (connect/read timeouts) → Verbatim Citation Verification                      │  │
- │  └─────────────────────────────────────────────────────────────────────────────────────────────┘  │
- └──────────────┬─────────────────────────┬──────────────────────────┬───────────────────────────────┘
-                │                         │                          │
-                ▼                         ▼                          ▼
-       ┌─────────────────┐       ┌──────────────────┐       ┌─────────────────────────┐
-       │ Apache Kafka 3.7│       │ PostgreSQL 18    │       │ Ollama (localhost:11434)│
-       │ Redis 7 (SETNX) │       │ Flyway V1–V4     │       │ llama3.1:8b             │
-       └─────────────────┘       └──────────────────┘       │ nomic-embed-text        │
-                                                            └─────────────────────────┘
+    subgraph STREAM["2. Real-Time & Shadow Surveillance"]
+        KAFKA --> CONSUMER["Surveillance Consumer"]
+        CONSUMER -->|Champion Rules| LIVE_ALERTS[("PostgreSQL\nsurveillance_alerts")]
+        CONSUMER -->|Champion Rules| WS["WebSocket\n/ws/alerts"]
+        CONSUMER -.->|Shadow Mode\nIsolated| SHADOW_DB[("PostgreSQL\nshadow_evaluation_alerts")]
+    end
 
- ┌───────────────────────────────────────────────────────────────────────────────────────────────────┐
- │  OFFLINE BATCH & REAL-MARKET BENCHMARKING                                                         │
- │  • spark/trade_analysis.py: PySpark z-score + Newman-normalized Louvain collusion ring detection   │
- │  • scripts/fetch_real_market_data.py & data/real_market/: 6,000 Binance ticks + 7,392 Yahoo 1m    │
- │  • scripts/test_graph_collusion_failures.py & RealMarketBenchmarkTest: V1 vs V2/V3 failure proofs │
- └───────────────────────────────────────────────────────────────────────────────────────────────────┘
+    subgraph SANDBOX["3. QA Validation & Governed AI Loop"]
+        RAG["On-Prem RAG Assistant\nOllama + Hybrid Search\n(Zero DB Write Access)"] --> COMPILER["Draft Rule Compiler\n(Stateless)"]
+        COMPILER --> REPLAY["QA Replay & ATL/BTL\nSandbox Engine"]
+        MARKET["Real Market & Labeled\nAbuse Tapes"] --> REPLAY
+        REPLAY -->|Precision / Recall Proof\n+ Human Sign-Off| REGISTRY[("Rule Registry\nChampion / Challenger")]
+        REGISTRY --> CONSUMER
+    end
+
+    subgraph BATCH["4. Offline Graph Analytics"]
+        PG_TRADES -.->|CSV Export| SPARK["Databricks / PySpark\n+ Louvain Graph V2\n(Collusion Rings)"]
+    end
 ```
 
 ---
